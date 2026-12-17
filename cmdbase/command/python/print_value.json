@@ -1,0 +1,6 @@
+{
+  "task": "print value",
+  "title": "Python - Print a value",
+  "command": "print(value)",
+  "description": "Print a value to the console."
+}

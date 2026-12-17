@@ -1,0 +1,6 @@
+{
+  "task": "print value",
+  "title": "JavaScript - Log a value",
+  "command": "console.log(value);",
+  "description": "Print a value to the console."
+}

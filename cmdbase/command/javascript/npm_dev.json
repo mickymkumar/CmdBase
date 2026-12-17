@@ -1,0 +1,6 @@
+{
+  "task": "run server",
+  "title": "npm - Start dev server",
+  "command": "npm run dev",
+  "description": "Run the project's dev script."
+}

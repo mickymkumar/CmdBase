@@ -1,0 +1,6 @@
+{
+  "task": "run server",
+  "title": "Django - Start dev server",
+  "command": "python manage.py runserver",
+  "description": "Start Django development server (local)."
+}

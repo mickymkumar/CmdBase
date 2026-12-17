@@ -1,0 +1,6 @@
+{
+  "task": "read input",
+  "title": "Python - Read user input",
+  "command": "name = input(\"Name: \")",
+  "description": "Read a line of text from the keyboard."
+}

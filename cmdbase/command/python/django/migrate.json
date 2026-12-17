@@ -1,0 +1,5 @@
+{
+  "title": "Django - Apply migrations",
+  "command": "python manage.py migrate",
+  "description": "Apply database migrations."
+}
