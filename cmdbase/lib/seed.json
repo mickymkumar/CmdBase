@@ -1,0 +1,44 @@
+{
+  "items": {
+    "javascript/npm_dev": {
+      "task": "run server",
+      "title": "npm - Start dev server",
+      "command": "npm run dev",
+      "description": "Run the project's dev script."
+    },
+    "javascript/print_value": {
+      "task": "print value",
+      "title": "JavaScript - Log a value",
+      "command": "console.log(value);",
+      "description": "Print a value to the console."
+    },
+    "python/django/migrate": {
+      "title": "Django - Apply migrations",
+      "command": "python manage.py migrate",
+      "description": "Apply database migrations."
+    },
+    "python/django/start_django": {
+      "task": "run server",
+      "title": "Django - Start dev server",
+      "command": "python manage.py runserver",
+      "description": "Start Django development server (local)."
+    },
+    "python/print_value": {
+      "task": "print value",
+      "title": "Python - Print a value",
+      "command": "print(value)",
+      "description": "Print a value to the console."
+    },
+    "python/read_input": {
+      "task": "read input",
+      "title": "Python - Read user input",
+      "command": "name = input(\"Name: \")",
+      "description": "Read a line of text from the keyboard."
+    }
+  },
+  "dirs": [
+    "javascript",
+    "python",
+    "python/django"
+  ]
+}

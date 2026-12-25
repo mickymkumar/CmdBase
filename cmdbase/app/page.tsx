@@ -3,38 +3,83 @@ import { useEffect, useRef, useState } from "react";
 
 type Chip = { label: string; cmd: object; dim?: boolean };
 type Card = { path: string; title: string; command: string; description: string };
-type Line = { kind: "in" | "out" | "err"; text?: string; chips?: Chip[]; cards?: Card[] };
+type Line = { kind: "in" | "out" | "err"; text?: string; chips?: Chip[]; cards?: Card[]; dir?: string };
 type TNode = { name: string; type: "dir" | "file"; path: string; title?: string; children?: TNode[] };
 
+const KEY = "cmdbase-admin-key";
+const getKey = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
 const run = async (body: object) => {
-  const r = await fetch("/api/exec", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  return r.json();
+  try {
+    const r = await fetch("/api/exec", { method: "POST", headers: { "Content-Type": "application/json", "x-admin-key": encodeURIComponent(getKey()) }, body: JSON.stringify(body) });
+    return await r.json();
+  } catch {
+    return { ok: false, error: "Could not reach the server. Try again." };
+  }
 };
-const copy = (t: string) => { try { navigator.clipboard.writeText(t); } catch {} };
 
-function Branch({ n, pick }: { n: TNode; pick: (p: string) => void }) {
-  if (n.type === "file") return <button className="item" onClick={() => pick(n.path)}>{n.title || n.name}</button>;
+// each language keeps one colour everywhere: drawer, chips and cards
+const HUES: Record<string, number> = { python: 215, javascript: 42, bash: 145, go: 190, rust: 18 };
+const hue = (l: string) => ({ "--h": HUES[l] ?? [...l].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7) }) as React.CSSProperties;
+
+function CommandCard({ c }: { c: Card }) {
+  const [state, setState] = useState("Copy");
+  const lang = c.path.split("/")[0];
+  const doCopy = async () => {
+    try { await navigator.clipboard.writeText(c.command); setState("Copied"); }
+    catch { setState("Select and copy by hand"); }
+    setTimeout(() => setState("Copy"), 1600);
+  };
   return (
-    <details open>
-      <summary>{n.name}</summary>
-      {(n.children || []).map((c) => <Branch key={c.path} n={c} pick={pick} />)}
-    </details>
+    <article className="card" style={hue(lang)}>
+      <header><b>{c.title}</b><span>{lang}</span></header>
+      <div className="code"><pre>{c.command}</pre><button onClick={doCopy} aria-live="polite">{state}</button></div>
+      {c.description && <p>{c.description}</p>}
+    </article>
   );
 }
 
-// Turn a server reply into chat lines (guided flow: language -> task -> commands)
+// The sidebar and the option buttons both read the folder tree through these, so they always match.
+const ordered = (n: TNode[]) => [...n].sort((a, b) => Number(a.type === "file") - Number(b.type === "file") || a.name.localeCompare(b.name));
+const every = (n: TNode[]): TNode[] => n.flatMap((x) => [x, ...every(x.children || [])]);
+const childrenOf = (tree: TNode[], dir: string) => (dir ? every(tree).find((n) => n.type === "dir" && n.path === dir)?.children : tree);
+const parentOf = (p: string) => p.split("/").slice(0, -1).join("/");
+const nameOf = (n: TNode) => (n.type === "file" ? n.title || n.name : n.name);
+const norm = (t: string) => t.toLowerCase().replace(/[\s_\-\/]+/g, " ").trim();
+
+type Pick = (n: TNode) => void;
+function Branch({ n, pick, current }: { n: TNode; pick: Pick; current: string }) {
+  const [open, setOpen] = useState(true);
+  const here = current === n.path ? " here" : "";
+  if (n.type === "file") return <button className="item" onClick={() => pick(n)}>{nameOf(n)}</button>;
+  return (
+    <div className="dir" style={n.path.includes("/") ? undefined : hue(n.path)}>
+      <div className={"row" + here}>
+        <button className="twist" aria-label={(open ? "Collapse " : "Expand ") + n.name} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "▾" : "▸"}</button>
+        <button className="name" onClick={() => { setOpen(true); pick(n); }}>{n.name}</button>
+      </div>
+      {open && <div className="kids">{ordered(n.children || []).map((c) => <Branch key={c.type + c.path} n={c} pick={pick} current={current} />)}</div>}
+    </div>
+  );
+}
+
+function Options({ tree, dir, pick, go }: { tree: TNode[]; dir: string; pick: Pick; go: (d: string) => void }) {
+  const kids = childrenOf(tree, dir);
+  if (!kids) return <div>This folder no longer exists.</div>;
+  return (
+    <div className="chips">
+      {ordered(kids).map((n) => (
+        <button key={n.type + n.path} className={"chip " + n.type} style={hue(n.path.split("/")[0])} onClick={() => pick(n)}>{nameOf(n)}</button>
+      ))}
+      {!kids.length && <span>This folder is empty.</span>}
+      {dir && <button className="chip dim" onClick={() => go(parentOf(dir))}>← back</button>}
+    </div>
+  );
+}
+
+// Turn a server reply (from a JSON command) into a chat line
 function toLine(r: any): Line {
-  const start: Chip = { label: "↺ start over", cmd: { cmd: "languages" }, dim: true };
-  if (r.type === "languages")
-    return r.task
-      ? { kind: "out", text: `Which language for "${r.task}"? (tap or type it)`, chips: r.languages.map((l: string) => ({ label: l, cmd: { cmd: "show", language: l, task: r.task } })) }
-      : { kind: "out", text: "Choose a language (tap or type it):", chips: r.languages.map((l: string) => ({ label: l, cmd: { cmd: "tasks", language: l } })) };
-  if (r.type === "tasks")
-    return { kind: "out", text: `What are you doing in ${r.language}? (tap or type it)`, chips: [...r.tasks.map((t: string) => ({ label: t, cmd: { cmd: "show", language: r.language, task: t } })), { ...start, label: "← languages" }] };
-  if (r.type === "show")
-    return { kind: "out", text: `${r.language} › ${r.task}`, cards: r.items, chips: [...(r.language !== "all" ? [{ label: `← ${r.language} tasks`, cmd: { cmd: "tasks", language: r.language }, dim: true }] : []), start] };
-  if (r.item)
-    return { kind: "out", cards: [r.item] };
+  if (r.item) return { kind: "out", cards: [r.item] };
+  if (r.type === "show") return { kind: "out", cards: r.items };
   return { kind: "out", text: JSON.stringify(r, null, 2) };
 }
 
@@ -47,44 +92,98 @@ export default function Page() {
   const pos = useRef(0);
   const end = useRef<HTMLDivElement>(null);
   const booted = useRef(false);
-  const ctx = useRef<{ language?: string; task?: string }>({});
+  const [current, setCurrent] = useState("");
 
   const add = (l: Line) => setLines((p) => [...p, l]);
-  const refreshTree = async () => { const r = await run({ cmd: "tree" }); if (r.ok) setTree(r.tree); };
+  const refreshTree = async (): Promise<TNode[] | null> => {
+    const r = await run({ cmd: "tree" });
+    if (!r.ok) { add({ kind: "err", text: r.error }); return null; }
+    setTree(r.tree);
+    return r.tree;
+  };
 
-  const send = async (cmd: any, echo = true, label?: string) => {
+  // show a folder's options
+  const go = async (dir: string, label?: string) => {
+    if (label) add({ kind: "in", text: label });
+    if (!(await refreshTree())) return;
+    setCurrent(dir);
+    add({ kind: "out", text: dir ? dir.split("/").join(" › ") : "Choose a folder:", dir });
+  };
+  const openFile = async (path: string, label?: string) => {
+    if (label) add({ kind: "in", text: label });
+    const r = await run({ cmd: "get", path });
+    if (!r.ok) add({ kind: "err", text: r.error });
+    else { setCurrent(parentOf(path)); add(toLine(r)); }
+    refreshTree();
+  };
+  const pick: Pick = (n) => { setOpen(false); n.type === "dir" ? go(n.path, n.name) : openFile(n.path, nameOf(n)); };
+
+  // raw JSON commands
+  const send = async (cmd: any) => {
     if (cmd.cmd === "clear") return setLines([]);
-    if (echo) add({ kind: "in", text: "$ " + (label ?? JSON.stringify(cmd)) });
+    if (cmd.cmd === "languages" || cmd.cmd === "start") return go("", JSON.stringify(cmd));
+    add({ kind: "in", text: JSON.stringify(cmd) });
     const r = await run(cmd);
-    if (r.ok) {
-      if (r.type === "languages") ctx.current = {};
-      else if (r.type === "tasks") ctx.current = { language: r.language };
-      else if (r.type === "show") ctx.current = r.language === "all" ? {} : { language: r.language, task: r.task };
-    }
     add(r.ok ? toLine(r) : { kind: "err", text: r.error });
     refreshTree();
+  };
+
+  // plain text: folder or file names, searched from the current folder first
+  const ask = async (text: string) => {
+    add({ kind: "in", text });
+    const q = norm(text);
+    if (["start", "home", "reset", "restart"].includes(q)) return go("");
+    if (q === "back") return go(parentOf(current));
+    const t = await refreshTree();
+    if (!t) return;
+    const all = every(t);
+    const near = all.filter((n) => !current || n.path.startsWith(current + "/"));
+    const match = (list: TNode[]) => {
+      const exact = list.filter((n) => [n.name, nameOf(n), n.path].some((v) => norm(v) === q));
+      if (exact.length) return exact;
+      const words = q.split(" ");
+      return list.filter((n) => words.every((w) => norm(n.path + " " + nameOf(n)).includes(w)) && words.some((w) => norm(n.name + " " + nameOf(n)).includes(w)));
+    };
+    let found = match(near);
+    if (!found.length) found = match(all);
+    if (!found.length) {
+      const r = await run({ cmd: "search", q: text });
+      if (r.ok) found = all.filter((n) => n.type === "file" && r.items.some((i: any) => i.path === n.path));
+    }
+    if (!found.length) return add({ kind: "err", text: `Nothing matches "${text}". Type a folder or command name, or "start".` });
+    if (found.length === 1) return found[0].type === "dir" ? go(found[0].path) : openFile(found[0].path);
+    add({ kind: "out", text: "More than one match:", chips: found.map((n) => ({ label: n.path.split("/").join(" › "), cmd: n })) });
   };
 
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
-    add({ kind: "out", text: 'CmdBase - your command base. Tap a button or just type it (e.g. python, print value, python print value). Also: back, start, clear, or JSON like {"cmd":"help"}.' });
-    send({ cmd: "languages" }, false);
+    add({ kind: "out", text: 'Pick a folder, or type a folder or command name, such as "python print value". You can also type back, start, clear, login <key>, or JSON like {"cmd":"help"}.' });
+    go("");
   }, []);
   useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth" }); }, [lines]);
 
   const submit = async () => {
     const text = input.trim();
     if (!text) return;
-    hist.current.push(text); pos.current = hist.current.length;
     setInput("");
+    // admin key: handled here so it never shows in the log or history
+    const login = text.match(/^login\s+(.+)$/i);
+    if (login || /^logout$/i.test(text)) {
+      try {
+        login ? localStorage.setItem(KEY, login[1]) : localStorage.removeItem(KEY);
+        add({ kind: "out", text: login ? "Admin key stored in this browser. It is checked when you save or delete." : "Admin key removed." });
+      } catch { add({ kind: "err", text: "This browser is blocking storage, so the key could not be kept." }); }
+      return;
+    }
+    hist.current.push(text); pos.current = hist.current.length;
     // 1) JSON command  2) plain text (same as tapping a button)
     let cmd: any = null;
     try { const j = JSON.parse(text); if (j && typeof j === "object" && j.cmd) cmd = j; } catch {}
     if (cmd) return send(cmd);
     if (text.toLowerCase() === "clear") return setLines([]);
-    if (text.startsWith("{")) { add({ kind: "in", text: "$ " + text }); return add({ kind: "err", text: "That looks like JSON but isn't valid." }); }
-    send({ cmd: "ask", q: text, ...ctx.current }, true, text);
+    if (text.startsWith("{")) { add({ kind: "in", text }); return add({ kind: "err", text: "That looks like JSON but isn't valid." }); }
+    ask(text);
   };
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -93,32 +192,25 @@ export default function Page() {
     else if (e.key === "ArrowDown" && !input.includes("\n")) { e.preventDefault(); pos.current = Math.min(hist.current.length, pos.current + 1); setInput(hist.current[pos.current] ?? ""); }
   };
 
-  const pick = (p: string) => { setOpen(false); send({ cmd: "get", path: p }); };
-
   return (
     <div className="app">
       <aside className={"side" + (open ? " open" : "")}>
-        <h3>CmdBase</h3>
-        {tree.length === 0 && <div style={{ color: "var(--dim)" }}>empty - use "save"</div>}
-        {tree.map((n) => <Branch key={n.path} n={n} pick={pick} />)}
+        <h1>CmdBase</h1>
+        {tree.length === 0 && <p className="empty">No commands yet. Add one with "save".</p>}
+        {ordered(tree).map((n) => <Branch key={n.type + n.path} n={n} pick={pick} current={current} />)}
       </aside>
+      {open && <div className="scrim" onClick={() => setOpen(false)} />}
       <main className="main">
-        <div className="bar"><button onClick={() => setOpen(!open)}>☰ Folders</button></div>
+        <div className="bar"><button onClick={() => setOpen(!open)} aria-expanded={open}>☰ Folders</button><b>CmdBase</b></div>
         <div className="log">
           {lines.map((l, i) => (
             <div key={i} className={l.kind}>
               {l.text}
-              {l.cards?.map((c) => (
-                <div className="card" key={c.path}>
-                  <b>{c.title}</b>
-                  <pre>{c.command}</pre>
-                  <small>{c.description}</small>
-                  <button onClick={() => copy(c.command)}>Copy</button>
-                </div>
-              ))}
+              {l.cards?.map((c) => <CommandCard key={c.path} c={c} />)}
+              {l.dir !== undefined && <Options tree={tree} dir={l.dir} pick={pick} go={(d) => go(d, "back")} />}
               {l.chips && (
                 <div className="chips">
-                  {l.chips.map((c) => <button key={c.label} className={"chip" + (c.dim ? " dim" : "")} onClick={() => send(c.cmd)}>{c.label}</button>)}
+                  {l.chips.map((c) => { const n = c.cmd as TNode; return <button key={n.type + n.path} className={"chip " + n.type} style={hue(n.path.split("/")[0])} onClick={() => pick(n)}>{c.label}</button>; })}
                 </div>
               )}
             </div>
@@ -126,7 +218,7 @@ export default function Page() {
           <div ref={end} />
         </div>
         <div className="form">
-          <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey} placeholder='Type: python, print value... or JSON' rows={1} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+          <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey} aria-label="Command" placeholder="What do you need?" rows={1} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
           <button onClick={submit}>Run</button>
         </div>
       </main>

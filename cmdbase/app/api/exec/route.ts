@@ -1,50 +1,56 @@
 import { NextResponse } from "next/server";
-import { promises as fs } from "fs";
-import path from "path";
+import { createHash, timingSafeEqual } from "crypto";
+import { store, onNetlify, type Data } from "@/lib/store";
 
-// Storage: command/<language>/<subfolders...>/<name>.json
-// Each file: { "title": "...", "command": "...", "description": "..." }
-// Needs a writable disk (local / VPS / Docker). On read-only serverless hosts, swap in a DB.
-const ROOT = path.join(process.cwd(), "command");
+// Storage lives in lib/store.ts: files locally, Netlify Blobs when deployed.
+export const dynamic = "force-dynamic";
 
 type Node = { name: string; type: "dir" | "file"; path: string; title?: string; children?: Node[] };
 
 const seg = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9_+#.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "");
 const segs = (p: unknown) => String(p ?? "").replace(/\.json$/i, "").split("/").map(seg).filter(Boolean);
-const dirOf = (s: string[]) => path.join(ROOT, ...s);
-const fileOf = (s: string[]) => path.join(ROOT, ...s) + ".json";
 
-async function walk(dir: string, rel: string[]): Promise<Node[]> {
-  let ents: import("fs").Dirent[] = [];
-  try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return []; }
-  const out: Node[] = [];
-  for (const e of ents.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (e.isDirectory()) {
-      out.push({ name: e.name, type: "dir", path: [...rel, e.name].join("/"), children: await walk(path.join(dir, e.name), [...rel, e.name]) });
-    } else if (e.name.endsWith(".json")) {
-      const name = e.name.slice(0, -5);
-      let title = name;
-      try { title = JSON.parse(await fs.readFile(path.join(dir, e.name), "utf8")).title || name; } catch {}
-      out.push({ name, type: "file", path: [...rel, name].join("/"), title });
-    }
-  }
-  return out;
+async function tree(): Promise<Node[]> {
+  const { items, dirs } = await store.load();
+  const root: Node[] = [];
+  const byPath = new Map<string, Node>();
+  const add = (p: string, type: "dir" | "file", title?: string): Node => {
+    const key = type + ":" + p;
+    const found = byPath.get(key);
+    if (found) return found;
+    const s = p.split("/");
+    const node: Node = { name: s[s.length - 1], type, path: p, ...(type === "dir" ? { children: [] } : { title }) };
+    byPath.set(key, node);
+    (s.length > 1 ? add(s.slice(0, -1).join("/"), "dir").children! : root).push(node);
+    return node;
+  };
+  dirs.forEach((d) => add(d, "dir"));
+  Object.entries(items).forEach(([p, d]) => add(p, "file", d.title || p.split("/").pop()));
+  const sort = (n: Node[]): Node[] => n.sort((a, b) => a.name.localeCompare(b.name)).map((x) => (x.children ? { ...x, children: sort(x.children) } : x));
+  return sort(root);
 }
 const flat = (nodes: Node[]): Node[] => nodes.flatMap((n) => (n.type === "file" ? [n] : flat(n.children || [])));
-const read = async (p: string) => JSON.parse(await fs.readFile(fileOf(segs(p)), "utf8"));
+
+// Writes need ADMIN_KEY. Locally it is optional; on Netlify writes stay off until it is set.
+const WRITES = ["save", "mkdir", "delete"];
+const hash = (s: string) => createHash("sha256").update(s).digest();
+const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+const denied = (given: string) => {
+  const key = process.env.ADMIN_KEY;
+  if (!key) return onNetlify ? "Saving is off. Set ADMIN_KEY in Netlify, then redeploy." : "";
+  return timingSafeEqual(hash(given), hash(key)) ? "" : 'Admin key needed. Type: login <your key>';
+};
 
 // "task" = what you are doing (e.g. "print value"). Falls back to the first subfolder, else "other".
 type Item = { path: string; language: string; task: string; title: string; command: string; description: string };
 const loadAll = async (): Promise<Item[]> => {
-  const out: Item[] = [];
-  for (const n of flat(await walk(ROOT, []))) {
-    const s = n.path.split("/");
-    if (s.length < 2) continue;
-    const d = await read(n.path).catch(() => null);
-    if (!d) continue;
-    out.push({ path: n.path, language: s[0], task: String(d.task || (s.length > 2 ? s[1] : "other")), title: d.title || n.name, command: d.command || "", description: d.description || "" });
-  }
-  return out;
+  const { items } = await store.load();
+  return Object.keys(items).sort().flatMap((p) => {
+    const s = p.split("/");
+    if (s.length < 2) return [];
+    const d = items[p];
+    return [{ path: p, language: s[0], task: String(d.task || (s.length > 2 ? s[1] : "other")), title: d.title || s[s.length - 1], command: d.command || "", description: d.description || "" }];
+  });
 };
 
 const HELP = {
@@ -71,6 +77,11 @@ export async function POST(req: Request) {
   try { c = await req.json(); } catch { return NextResponse.json({ ok: false, error: "Body is not valid JSON" }, { status: 400 }); }
   const ok = (r: object) => NextResponse.json({ ok: true, ...r });
   const bad = (error: string) => NextResponse.json({ ok: false, error }, { status: 400 });
+
+  if (WRITES.includes(c?.cmd)) {
+    const why = denied(safeDecode(req.headers.get("x-admin-key") || ""));
+    if (why) return NextResponse.json({ ok: false, error: why }, { status: 401 });
+  }
 
   try {
     switch (c?.cmd) {
@@ -154,18 +165,18 @@ export async function POST(req: Request) {
         return bad(`Didn't understand "${q}". Type a language (${langs.join(", ")}) or "start".`);
       }
 
-      case "tree": return ok({ tree: await walk(ROOT, []) });
+      case "tree": return ok({ tree: await tree() });
 
       case "list": {
-        const s = segs(c.path);
-        const items = flat(await walk(dirOf(s), s));
+        const prefix = segs(c.path).join("/");
+        const items = flat(await tree()).filter((n) => !prefix || n.path.startsWith(prefix + "/"));
         return ok({ count: items.length, items: items.map((n) => ({ path: n.path, title: n.title })) });
       }
 
       case "mkdir": {
         const s = segs(c.path);
         if (!s.length) return bad('"mkdir" needs path');
-        await fs.mkdir(dirOf(s), { recursive: true });
+        await store.mkdir(s.join("/"));
         return ok({ created: s.join("/") });
       }
 
@@ -173,33 +184,32 @@ export async function POST(req: Request) {
         const s = segs(c.path);
         if (s.length < 2) return bad('"save" needs path like "python/start_django" (language/name)');
         if (!c.title || !c.command) return bad('"save" needs title and command');
-        await fs.mkdir(dirOf(s.slice(0, -1)), { recursive: true });
-        const body = { ...(c.task ? { task: String(c.task) } : {}), title: String(c.title), command: String(c.command), description: String(c.description ?? "") };
-        await fs.writeFile(fileOf(s), JSON.stringify(body, null, 2) + "\n");
+        const body: Data = { ...(c.task ? { task: String(c.task) } : {}), title: String(c.title), command: String(c.command), description: String(c.description ?? "") };
+        await store.save(s.join("/"), body);
         return ok({ saved: `command/${s.join("/")}.json`, ...body });
       }
 
       case "get": {
-        const s = segs(c.path);
-        try { return ok({ item: { path: s.join("/"), ...(await read(c.path)) } }); } catch { return bad("Not found: " + c.path); }
+        const p = segs(c.path).join("/");
+        const { items } = await store.load();
+        return Object.hasOwn(items, p) ? ok({ item: { path: p, ...items[p] } }) : bad("Not found: " + c.path);
       }
 
       case "search": {
         const q = String(c.q || "").toLowerCase();
         if (!q) return bad('"search" needs q');
-        const hits = [];
-        for (const n of flat(await walk(ROOT, []))) {
-          const d = await read(n.path).catch(() => null);
-          if (d && (n.path + JSON.stringify(d)).toLowerCase().includes(q)) hits.push({ path: n.path, title: d.title, command: d.command });
-        }
+        const { items } = await store.load();
+        const hits = Object.entries(items)
+          .filter(([p, d]) => (p + JSON.stringify(d)).toLowerCase().includes(q))
+          .map(([p, d]) => ({ path: p, title: d.title, command: d.command }));
         return ok({ count: hits.length, items: hits });
       }
 
       case "delete": {
-        const s = segs(c.path);
-        if (!s.length) return bad('"delete" needs path');
-        try { await fs.unlink(fileOf(s)); return ok({ deleted: s.join("/") }); } catch {}
-        try { await fs.rmdir(dirOf(s)); return ok({ deleted: s.join("/") + "/" }); } catch { return bad("Not found or folder not empty: " + c.path); }
+        const p = segs(c.path).join("/");
+        if (!p) return bad('"delete" needs path');
+        const what = await store.remove(p);
+        return what ? ok({ deleted: what === "dir" ? p + "/" : p }) : bad("Not found or folder not empty: " + c.path);
       }
 
       default: return bad(`Unknown cmd "${c?.cmd}". Try {"cmd":"help"}`);
