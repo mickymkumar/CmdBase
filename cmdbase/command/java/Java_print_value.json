@@ -1,7 +1,6 @@
 {
   "task": "print value",
   "title": "Java - Log a value",
-  "command": 'System.out.print("World!");',
+  "command": "System.out.print(\"Hello!\");",
   "description": "Print a value to the console."
 }
-
