@@ -1,5 +1,11 @@
 {
   "items": {
+    "java/Java_print_value": {
+      "task": "print value",
+      "title": "Java - Log a value",
+      "command": "System.out.print(\"Hello!\");",
+      "description": "Print a value to the console."
+    },
     "javascript/npm_dev": {
       "task": "run server",
       "title": "npm - Start dev server",
@@ -37,8 +43,11 @@
     }
   },
   "dirs": [
+    "java",
     "javascript",
+    "next",
     "python",
-    "python/django"
+    "python/django",
+    "react"
   ]
 }
