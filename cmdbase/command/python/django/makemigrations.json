@@ -1,0 +1,5 @@
+{
+  "title": "Django - Create migrations",
+  "command": "python manage.py makemigrations",
+  "description": "Create new database migrations based on model changes."
+}
