@@ -1,6 +1,6 @@
 {
   "items": {
-    "java/Java_print_value": {
+    "java/java_print_value": {
       "task": "print value",
       "title": "Java - Log a value",
       "command": "System.out.print(\"Hello!\");",
