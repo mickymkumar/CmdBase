@@ -1,0 +1,6 @@
+{
+  "task": "django flush",
+  "title": "Django - Flush the database",
+  "command": "python manage.py flush",
+  "description": "Remove all data from the database and re-execute any post-synchronization handlers, returning the database to the state it was in immediately after migrations."
+}
